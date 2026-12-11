@@ -2,19 +2,21 @@
 
 ## 下载安装
 
-已编译好的 APK 在 [Releases · v1.4](https://github.com/HanYeGuGuang/FileCleaner/releases/latest)：
+已编译好的 APK 在 [Releases · v2.0](https://github.com/HanYeGuGuang/FileCleaner/releases/latest)：
 
-- `FileCleaner-1.4-debug.apk` — 安装包，1.7 MB，debug 签名，minSdk 24，versionCode 5 / versionName 1.4
-- `FileCleaner-1.4-source.zip` — 完整工程源码压缩包，版本号与 APK 一致
+- `FileCleaner-2.0-debug.apk` — 安装包，1.7 MB，debug 签名，minSdk 24，包名 `com.hanyeguguang.cleaner`，versionCode 6 / versionName 2.0
+- `FileCleaner-2.0-source.zip` — 完整工程源码压缩包，版本号与 APK 一致
 
 ```text
-https://github.com/HanYeGuGuang/FileCleaner/releases/download/v1.4/FileCleaner-1.4-debug.apk
-https://github.com/HanYeGuGuang/FileCleaner/releases/download/v1.4/FileCleaner-1.4-source.zip
+https://github.com/HanYeGuGuang/FileCleaner/releases/download/v2.0/FileCleaner-2.0-debug.apk
+https://github.com/HanYeGuGuang/FileCleaner/releases/download/v2.0/FileCleaner-2.0-source.zip
 ```
 
 ```bash
-adb install -r FileCleaner-1.4-debug.apk
+adb install -r FileCleaner-2.0-debug.apk
 ```
+
+> 包名已从 `com.example.cleaner` 改为 `com.hanyeguguang.cleaner`，与 1.x 版本不能覆盖安装，需要先卸载旧版。
 
 ## 构建 APK
 
@@ -36,7 +38,8 @@ Android/data、obb 中其他应用的内容默认不勾选(cache 目录除外)�
 应用图标: app/src/main/res/mipmap-*/ic_launcher(.png / _round.png),512 预览见 app_icon_512.png
 
 ## 版本历史
-- **v1.4**（2026-12-12）：加入应用图标（mipmap 各密度 + 512px 原图），清单声明 icon / roundIcon
+- **v2.0**（2026-12-12）：包名改为 `com.hanyeguguang.cleaner`（applicationId 变更，需卸载旧版再装）
+- **v1.4**（2026-12-12）：加入应用图标（mipmap 各密度 + 512px 原图）
 - **v1.3**（2026-12-12）：行内勾选框 + 点击文件名用其他应用查看（FileProvider）
 - **v1.2**（2026-12-11）：合并为单按钮全盘扫描
 - **v1.1**（2026-12-11）：双模式扫描、分类筛选
