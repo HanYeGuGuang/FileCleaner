@@ -3,14 +3,14 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 android {
-    namespace = "com.example.cleaner"
+    namespace = "com.hanyeguguang.cleaner"
     compileSdk = 34
     defaultConfig {
-        applicationId = "com.example.cleaner"
+        applicationId = "com.hanyeguguang.cleaner"
         minSdk = 24
         targetSdk = 34
-        versionCode = 5
-        versionName = "1.4"
+        versionCode = 6
+        versionName = "2.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
