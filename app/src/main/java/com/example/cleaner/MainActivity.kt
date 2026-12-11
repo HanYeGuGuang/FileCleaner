@@ -11,17 +11,24 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
 import android.text.format.Formatter
+import android.view.View
 import android.view.ViewGroup
 import android.widget.*
 import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
 
-data class Junk(
+enum class Cat(val label: String) {
+    INVALID("无效文件"), DUP("重复文件"), ARCHIVE("压缩文件"),
+    APK("安装包"), TEXT("文本文件"), IMAGE("图片"), VIDEO("视频")
+}
+
+data class Item(
     val file: File,
+    val cat: Cat,
     val reason: String,
     val size: Long,
-    val defaultChecked: Boolean = true
+    val defaultChecked: Boolean
 ) {
     val isDir get() = file.isDirectory
 }
@@ -30,23 +37,42 @@ class MainActivity : Activity() {
 
     private lateinit var status: TextView
     private lateinit var list: ListView
-    private lateinit var scanBtn: Button
+    private lateinit var filter: Spinner
+    private lateinit var scanAllBtn: Button
+    private lateinit var scanAndroidBtn: Button
     private lateinit var cleanBtn: Button
-    private var items: List<Junk> = emptyList()
 
-    // 临时/日志/备份/未完成下载
+    private var allItems: List<Item> = emptyList()
+    private var shown: List<Item> = emptyList()
+    private val checked = HashSet<String>()
+
+    // 本次扫描的配置
+    private var listAll = false          // true: 列出压缩/apk/txt/图片/视频(Android 文件夹模式)
+    private var junkDirs = setOf<String>()
+    private var blocked = 0              // 系统禁止访问的目录数
+
+    private val archiveExt = setOf("zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "z")
+    private val apkExt = setOf("apk", "xapk", "apks", "apkm")
+    private val textExt = setOf("txt")
+    private val imageExt = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif")
+    private val videoExt = setOf("mp4", "mkv", "avi", "mov", "3gp", "webm", "flv", "wmv", "m4v", "ts")
+
     private val junkExt = setOf(
         "tmp", "temp", "log", "bak", "old", "cache", "dmp", "chk", "thumbdata",
         "crdownload", "part", "partial", "download", "opdownload"
     )
-    // 参与重复检测的图片/视频
-    private val mediaExt = setOf(
-        "jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif",
-        "mp4", "mkv", "avi", "mov", "3gp", "webm", "flv", "wmv", "m4v", "ts"
-    )
-    // 目录名为这些时,其中的文件视为日志/临时文件
-    private val junkDirNames = setOf("log", "logs", "temp", "tmp")
+    private val partialExt = setOf("crdownload", "part", "partial", "download", "opdownload", "tmp")
+    private val baseJunkDirs = setOf("log", "logs", "temp", "tmp")
     private val keepNames = setOf(".nomedia", ".gitkeep")
+
+    private fun catOf(ext: String): Cat? = when (ext) {
+        in archiveExt -> Cat.ARCHIVE
+        in apkExt -> Cat.APK
+        in textExt -> Cat.TEXT
+        in imageExt -> Cat.IMAGE
+        in videoExt -> Cat.VIDEO
+        else -> null
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,19 +80,30 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(32, 32, 32, 32)
         }
-        scanBtn = Button(this).apply { text = "扫描无效/重复文件" }
+        scanAllBtn = Button(this).apply { text = "扫描存储(不含 Android 文件夹)" }
+        scanAndroidBtn = Button(this).apply { text = "扫描 Android 文件夹" }
+        filter = Spinner(this)
         cleanBtn = Button(this).apply { text = "清理选中项"; isEnabled = false }
-        status = TextView(this).apply { text = "点击“扫描”开始"; setPadding(0, 16, 0, 16) }
+        status = TextView(this).apply { text = "请选择扫描范围"; setPadding(0, 16, 0, 16) }
         list = ListView(this).apply { choiceMode = ListView.CHOICE_MODE_MULTIPLE }
-        root.addView(scanBtn)
-        root.addView(cleanBtn)
-        root.addView(status)
-        root.addView(list, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        listOf(scanAllBtn, scanAndroidBtn, filter, cleanBtn, status).forEach { root.addView(it) }
+        root.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(root)
 
-        scanBtn.setOnClickListener { if (ensurePermission()) scan() }
+        scanAllBtn.setOnClickListener { if (ensurePermission()) scan(false) }
+        scanAndroidBtn.setOnClickListener { if (ensurePermission()) scan(true) }
         cleanBtn.setOnClickListener { confirmClean() }
+        list.setOnItemClickListener { _, _, pos, _ ->
+            val path = shown[pos].file.absolutePath
+            if (list.isItemChecked(pos)) checked.add(path) else checked.remove(path)
+            updateStatus()
+        }
+        filter.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                applyFilter(pos)
+            }
+            override fun onNothingSelected(p: AdapterView<*>?) {}
+        }
     }
 
     private fun ensurePermission(): Boolean {
@@ -87,71 +124,105 @@ class MainActivity : Activity() {
         return true
     }
 
-    private fun scan() {
-        scanBtn.isEnabled = false
-        cleanBtn.isEnabled = false
+    // ---------- 扫描 ----------
+    private fun scan(androidOnly: Boolean) {
+        setBusy(true)
         status.text = "扫描中…"
+        listAll = androidOnly
+        junkDirs = if (androidOnly) baseJunkDirs + "cache" else baseJunkDirs
+        blocked = 0
         Thread {
-            val found = LinkedHashMap<String, Junk>()
-            val media = mutableListOf<File>()
-            val root = Environment.getExternalStorageDirectory()
+            val base = Environment.getExternalStorageDirectory()
+            val start = if (androidOnly) File(base, "Android") else base
             val downloads = Environment.getExternalStoragePublicDirectory(
                 Environment.DIRECTORY_DOWNLOADS)
-            walk(root, root, downloads, false, found, media)
+            val out = LinkedHashMap<String, Item>()
+            val cands = mutableListOf<File>()
 
-            // 重复图片/视频
-            findDuplicates(media, found)
+            walk(base, start, downloads, false, !androidOnly, out, cands)
+            findDuplicates(cands, out)
 
+            val result = out.values.sortedWith(compareBy({ it.cat.ordinal }, { -it.size }))
             runOnUiThread {
-                items = found.values.toList()
-                showResults()
-                scanBtn.isEnabled = true
+                allItems = result
+                checked.clear()
+                result.filter { it.defaultChecked }.forEach { checked.add(it.file.absolutePath) }
+                val names = mutableListOf("全部 (${result.size})")
+                Cat.values().forEach { c ->
+                    names += "${c.label} (${result.count { it.cat == c }})"
+                }
+                filter.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, names)
+                filter.setSelection(0)
+                applyFilter(0)
+                setBusy(false)
             }
         }.start()
     }
 
+    private fun isOtherAppData(f: File): Boolean {
+        val p = f.absolutePath
+        return p.contains("/Android/data/") || p.contains("/Android/obb/")
+    }
+
+    // 无效/重复项默认勾选;但其他应用的 data/obb 内容默认不勾(缓存目录除外)
+    private fun autoChecked(f: File, cat: Cat): Boolean {
+        if (cat != Cat.INVALID && cat != Cat.DUP) return false
+        val inCache = (f.absolutePath + "/").contains("/cache/")
+        return !isOtherAppData(f) || inCache
+    }
+
     private fun walk(
-        root: File, dir: File, downloads: File, inJunkDir: Boolean,
-        out: MutableMap<String, Junk>, media: MutableList<File>
+        base: File, dir: File, downloads: File, inJunkDir: Boolean, skipAndroid: Boolean,
+        out: MutableMap<String, Item>, cands: MutableList<File>
     ) {
-        val children = dir.listFiles() ?: return
-        val junkDir = inJunkDir || dir.name.lowercase() in junkDirNames
+        val children = dir.listFiles()
+        if (children == null) { blocked++; return }
+        val junkDir = inJunkDir || dir.name.lowercase() in junkDirs
         val inDownloads = dir.absolutePath.startsWith(downloads.absolutePath)
+        val dupCats = if (listAll) setOf(Cat.ARCHIVE, Cat.APK, Cat.TEXT, Cat.IMAGE, Cat.VIDEO)
+                      else setOf(Cat.IMAGE, Cat.VIDEO)
+
         for (f in children) {
-            if (dir == root && f.name == "Android") continue
+            if (skipAndroid && dir == base && f.name == "Android") continue
             if (f.isDirectory) {
-                walk(root, f, downloads, junkDir, out, media)
+                walk(base, f, downloads, junkDir, skipAndroid, out, cands)
                 if (f.listFiles()?.isEmpty() == true) {
-                    out[f.absolutePath] = Junk(f, "空文件夹", 0)
+                    out[f.absolutePath] = Item(f, Cat.INVALID, "空文件夹", 0,
+                        autoChecked(f, Cat.INVALID))
                 }
                 continue
             }
             if (f.name in keepNames) continue
             val ext = f.extension.lowercase()
             val len = f.length()
-            val junk: Junk? = when {
-                len == 0L -> Junk(f, "空文件(0 字节)", 0)
-                inDownloads && ext in setOf("crdownload", "part", "partial",
-                    "download", "opdownload", "tmp") ->
-                    Junk(f, "下载未完成/残留", len)
-                inDownloads && ext == "apk" ->
-                    Junk(f, "下载的安装包(默认不选)", len, defaultChecked = false)
-                ext == "log" -> Junk(f, "日志文件", len)
-                ext in setOf("tmp", "temp") -> Junk(f, "临时文件", len)
-                junkDir -> Junk(f, "日志/临时目录中的文件", len)
-                ext in junkExt -> Junk(f, "备份/缓存/残留文件", len)
-                f.name.endsWith("~") -> Junk(f, "编辑器临时文件", len)
-                f.parentFile?.name == ".thumbnails" -> Junk(f, "缩略图缓存", len)
+
+            val reason: String? = when {
+                len == 0L -> "空文件(0 字节)"
+                inDownloads && ext in partialExt -> "下载未完成/残留"
+                ext == "log" -> "日志文件"
+                ext == "tmp" || ext == "temp" -> "临时文件"
+                junkDir -> "日志/临时/缓存目录中的文件"
+                ext in junkExt -> "备份/缓存/残留文件"
+                f.name.endsWith("~") -> "编辑器临时文件"
+                f.parentFile?.name == ".thumbnails" -> "缩略图缓存"
                 else -> null
             }
-            if (junk != null) out[f.absolutePath] = junk
-            else if (ext in mediaExt) media += f
+            if (reason != null) {
+                out[f.absolutePath] = Item(f, Cat.INVALID, reason, len, autoChecked(f, Cat.INVALID))
+                continue
+            }
+
+            val cat = catOf(ext) ?: continue
+            if (listAll || (cat == Cat.APK && inDownloads)) {
+                out[f.absolutePath] = Item(f, cat, cat.label, len, false)
+            }
+            if (cat in dupCats) cands += f
         }
     }
 
-    // ---------- 重复图片/视频:按大小分组 → 头部哈希 → 全文哈希 ----------
-    private fun findDuplicates(media: List<File>, out: MutableMap<String, Junk>) {
-        val bySize = media.groupBy { it.length() }.filter { it.value.size > 1 }
+    // ---------- 重复检测:按大小分组 → 头部哈希 → 全文哈希 ----------
+    private fun findDuplicates(files: List<File>, out: MutableMap<String, Item>) {
+        val bySize = files.groupBy { it.length() }.filter { it.value.size > 1 }
         var done = 0
         val total = bySize.values.sumOf { it.size }
         for ((_, group) in bySize) {
@@ -161,13 +232,12 @@ class MainActivity : Activity() {
                 val byFull = g2.groupBy { hash(it, Long.MAX_VALUE) ?: it.absolutePath }
                 for ((_, same) in byFull) {
                     if (same.size < 2) continue
-                    // 保留修改时间最早、路径最短的一份,其余视为重复
-                    val keep = same.sortedWith(
-                        compareBy({ it.lastModified() }, { it.absolutePath.length })).first()
+                    val keep = same.sortedWith(compareBy(
+                        { isOtherAppData(it) }, { it.lastModified() }, { it.absolutePath.length })).first()
                     for (f in same) {
                         if (f == keep) continue
-                        out[f.absolutePath] = Junk(f,
-                            "重复文件(保留: ${keep.name})", f.length())
+                        out[f.absolutePath] = Item(f, Cat.DUP, "重复(保留: ${keep.name})",
+                            f.length(), autoChecked(f, Cat.DUP))
                     }
                 }
             }
@@ -191,34 +261,56 @@ class MainActivity : Activity() {
         md.digest().joinToString("") { "%02x".format(it) }
     } catch (e: Exception) { null }
 
-    // ---------- 展示与清理 ----------
-    private fun showResults() {
+    // ---------- 展示 ----------
+    private fun applyFilter(sel: Int) {
+        shown = if (sel <= 0) allItems else allItems.filter { it.cat == Cat.values()[sel - 1] }
         val root = Environment.getExternalStorageDirectory().absolutePath
-        val labels = items.map {
-            val p = it.file.absolutePath.removePrefix(root)
-            "$p\n${it.reason}  ${Formatter.formatFileSize(this, it.size)}"
+        val labels = shown.map {
+            "[${it.cat.label}] ${it.file.absolutePath.removePrefix(root)}\n" +
+            "${it.reason}  ${Formatter.formatFileSize(this, it.size)}"
         }
         list.adapter = ArrayAdapter(this,
             android.R.layout.simple_list_item_multiple_choice, labels)
-        items.forEachIndexed { i, j -> list.setItemChecked(i, j.defaultChecked) }
-        val total = items.sumOf { it.size }
-        status.text = "发现 ${items.size} 项,共 ${Formatter.formatFileSize(this, total)}"
-        cleanBtn.isEnabled = items.isNotEmpty()
+        shown.forEachIndexed { i, it -> list.setItemChecked(i, it.file.absolutePath in checked) }
+        updateStatus()
     }
 
+    private fun updateStatus() {
+        val sel = shown.filter { it.file.absolutePath in checked }
+        var s = "当前显示 ${shown.size} 项(${Formatter.formatFileSize(this, shown.sumOf { it.size })})," +
+                "已选 ${sel.size} 项(${Formatter.formatFileSize(this, sel.sumOf { it.size })})"
+        if (listAll && blocked > 0) {
+            s += "\n有 $blocked 个目录被系统禁止访问(Android 11+ 不允许普通应用读取 Android/data、obb)"
+        }
+        status.text = s
+        cleanBtn.isEnabled = sel.isNotEmpty()
+    }
+
+    private fun setBusy(busy: Boolean) {
+        scanAllBtn.isEnabled = !busy
+        scanAndroidBtn.isEnabled = !busy
+        if (busy) cleanBtn.isEnabled = false
+    }
+
+    // ---------- 清理 ----------
     private fun confirmClean() {
-        val checked = items.indices.filter { list.isItemChecked(it) }.map { items[it] }
-        if (checked.isEmpty()) return
+        val sel = shown.filter { it.file.absolutePath in checked }
+        if (sel.isEmpty()) return
+        val risky = sel.count { isOtherAppData(it.file) }
+        val msg = buildString {
+            append("将永久删除选中的 ${sel.size} 项,无法恢复。")
+            if (risky > 0) append("\n\n其中 $risky 项位于其他应用的 Android/data 或 obb 目录,删除可能导致对应应用数据丢失或需要重新下载。")
+        }
         AlertDialog.Builder(this)
             .setTitle("确认清理")
-            .setMessage("将永久删除选中的 ${checked.size} 项,无法恢复。")
+            .setMessage(msg)
             .setNegativeButton("取消", null)
-            .setPositiveButton("删除") { _, _ -> clean(checked) }
+            .setPositiveButton("删除") { _, _ -> clean(sel) }
             .show()
     }
 
-    private fun clean(selected: List<Junk>) {
-        cleanBtn.isEnabled = false
+    private fun clean(selected: List<Item>) {
+        setBusy(true)
         Thread {
             var ok = 0
             var freed = 0L
@@ -232,7 +324,7 @@ class MainActivity : Activity() {
                 Toast.makeText(this,
                     "已删除 $ok 项,释放 ${Formatter.formatFileSize(this, freed)}",
                     Toast.LENGTH_LONG).show()
-                scan()
+                scan(listAll)
             }
         }.start()
     }
