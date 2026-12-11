@@ -38,17 +38,13 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var list: ListView
     private lateinit var filter: Spinner
-    private lateinit var scanAllBtn: Button
-    private lateinit var scanAndroidBtn: Button
+    private lateinit var scanBtn: Button
     private lateinit var cleanBtn: Button
 
     private var allItems: List<Item> = emptyList()
     private var shown: List<Item> = emptyList()
     private val checked = HashSet<String>()
 
-    // 本次扫描的配置
-    private var listAll = false          // true: 列出压缩/apk/txt/图片/视频(Android 文件夹模式)
-    private var junkDirs = setOf<String>()
     private var blocked = 0              // 系统禁止访问的目录数
 
     private val archiveExt = setOf("zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "z")
@@ -80,18 +76,16 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(32, 32, 32, 32)
         }
-        scanAllBtn = Button(this).apply { text = "扫描存储(不含 Android 文件夹)" }
-        scanAndroidBtn = Button(this).apply { text = "扫描 Android 文件夹" }
+        scanBtn = Button(this).apply { text = "扫描全部存储(含 Android 文件夹)" }
         filter = Spinner(this)
         cleanBtn = Button(this).apply { text = "清理选中项"; isEnabled = false }
-        status = TextView(this).apply { text = "请选择扫描范围"; setPadding(0, 16, 0, 16) }
+        status = TextView(this).apply { text = "点击“扫描”开始"; setPadding(0, 16, 0, 16) }
         list = ListView(this).apply { choiceMode = ListView.CHOICE_MODE_MULTIPLE }
-        listOf(scanAllBtn, scanAndroidBtn, filter, cleanBtn, status).forEach { root.addView(it) }
+        listOf(scanBtn, filter, cleanBtn, status).forEach { root.addView(it) }
         root.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(root)
 
-        scanAllBtn.setOnClickListener { if (ensurePermission()) scan(false) }
-        scanAndroidBtn.setOnClickListener { if (ensurePermission()) scan(true) }
+        scanBtn.setOnClickListener { if (ensurePermission()) scan() }
         cleanBtn.setOnClickListener { confirmClean() }
         list.setOnItemClickListener { _, _, pos, _ ->
             val path = shown[pos].file.absolutePath
@@ -125,21 +119,18 @@ class MainActivity : Activity() {
     }
 
     // ---------- 扫描 ----------
-    private fun scan(androidOnly: Boolean) {
+    private fun scan() {
         setBusy(true)
         status.text = "扫描中…"
-        listAll = androidOnly
-        junkDirs = if (androidOnly) baseJunkDirs + "cache" else baseJunkDirs
         blocked = 0
         Thread {
             val base = Environment.getExternalStorageDirectory()
-            val start = if (androidOnly) File(base, "Android") else base
             val downloads = Environment.getExternalStoragePublicDirectory(
                 Environment.DIRECTORY_DOWNLOADS)
             val out = LinkedHashMap<String, Item>()
             val cands = mutableListOf<File>()
 
-            walk(base, start, downloads, false, !androidOnly, out, cands)
+            walk(base, base, downloads, false, out, cands)
             findDuplicates(cands, out)
 
             val result = out.values.sortedWith(compareBy({ it.cat.ordinal }, { -it.size }))
@@ -172,20 +163,20 @@ class MainActivity : Activity() {
     }
 
     private fun walk(
-        base: File, dir: File, downloads: File, inJunkDir: Boolean, skipAndroid: Boolean,
+        base: File, dir: File, downloads: File, inJunkDir: Boolean,
         out: MutableMap<String, Item>, cands: MutableList<File>
     ) {
         val children = dir.listFiles()
         if (children == null) { blocked++; return }
-        val junkDir = inJunkDir || dir.name.lowercase() in junkDirs
+        val dn = dir.name.lowercase()
+        // cache 目录只在 Android 文件夹内视为缓存,避免误伤其他位置的同名文件夹
+        val junkDir = inJunkDir || dn in baseJunkDirs ||
+            (dn == "cache" && dir.absolutePath.contains("/Android/"))
         val inDownloads = dir.absolutePath.startsWith(downloads.absolutePath)
-        val dupCats = if (listAll) setOf(Cat.ARCHIVE, Cat.APK, Cat.TEXT, Cat.IMAGE, Cat.VIDEO)
-                      else setOf(Cat.IMAGE, Cat.VIDEO)
 
         for (f in children) {
-            if (skipAndroid && dir == base && f.name == "Android") continue
             if (f.isDirectory) {
-                walk(base, f, downloads, junkDir, skipAndroid, out, cands)
+                walk(base, f, downloads, junkDir, out, cands)
                 if (f.listFiles()?.isEmpty() == true) {
                     out[f.absolutePath] = Item(f, Cat.INVALID, "空文件夹", 0,
                         autoChecked(f, Cat.INVALID))
@@ -213,10 +204,8 @@ class MainActivity : Activity() {
             }
 
             val cat = catOf(ext) ?: continue
-            if (listAll || (cat == Cat.APK && inDownloads)) {
-                out[f.absolutePath] = Item(f, cat, cat.label, len, false)
-            }
-            if (cat in dupCats) cands += f
+            out[f.absolutePath] = Item(f, cat, cat.label, len, false)
+            cands += f
         }
     }
 
@@ -279,7 +268,7 @@ class MainActivity : Activity() {
         val sel = shown.filter { it.file.absolutePath in checked }
         var s = "当前显示 ${shown.size} 项(${Formatter.formatFileSize(this, shown.sumOf { it.size })})," +
                 "已选 ${sel.size} 项(${Formatter.formatFileSize(this, sel.sumOf { it.size })})"
-        if (listAll && blocked > 0) {
+        if (blocked > 0) {
             s += "\n有 $blocked 个目录被系统禁止访问(Android 11+ 不允许普通应用读取 Android/data、obb)"
         }
         status.text = s
@@ -287,8 +276,7 @@ class MainActivity : Activity() {
     }
 
     private fun setBusy(busy: Boolean) {
-        scanAllBtn.isEnabled = !busy
-        scanAndroidBtn.isEnabled = !busy
+        scanBtn.isEnabled = !busy
         if (busy) cleanBtn.isEnabled = false
     }
 
@@ -324,7 +312,7 @@ class MainActivity : Activity() {
                 Toast.makeText(this,
                     "已删除 $ok 项,释放 ${Formatter.formatFileSize(this, freed)}",
                     Toast.LENGTH_LONG).show()
-                scan(listAll)
+                scan()
             }
         }.start()
     }
