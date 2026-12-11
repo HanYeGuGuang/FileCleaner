@@ -2,18 +2,18 @@
 
 ## 下载安装
 
-已编译好的 APK 在 [Releases · v1.2](https://github.com/HanYeGuGuang/FileCleaner/releases/latest)：
+已编译好的 APK 在 [Releases · v1.3](https://github.com/HanYeGuGuang/FileCleaner/releases/latest)：
 
-- `FileCleaner-1.2-debug.apk` — 安装包，797 KB，debug 签名，minSdk 24，versionCode 3 / versionName 1.2
-- `FileCleaner-1.2-source.zip` — 完整工程源码压缩包，版本号与 APK 一致
+- `FileCleaner-1.3-debug.apk` — 安装包，1.5 MB，debug 签名，minSdk 24，versionCode 4 / versionName 1.3
+- `FileCleaner-1.3-source.zip` — 完整工程源码压缩包，版本号与 APK 一致
 
 ```text
-https://github.com/HanYeGuGuang/FileCleaner/releases/download/v1.2/FileCleaner-1.2-debug.apk
-https://github.com/HanYeGuGuang/FileCleaner/releases/download/v1.2/FileCleaner-1.2-source.zip
+https://github.com/HanYeGuGuang/FileCleaner/releases/download/v1.3/FileCleaner-1.3-debug.apk
+https://github.com/HanYeGuGuang/FileCleaner/releases/download/v1.3/FileCleaner-1.3-source.zip
 ```
 
 ```bash
-adb install -r FileCleaner-1.2-debug.apk
+adb install -r FileCleaner-1.3-debug.apk
 ```
 
 ## 构建 APK
@@ -30,7 +30,11 @@ adb install -r FileCleaner-1.2-debug.apk
 Android/data、obb 中其他应用的内容默认不勾选(cache 目录除外)。
 注意: Android 11+ 系统禁止普通应用读取 Android/data 和 obb,这些目录会显示为"被系统禁止访问"。
 
+查看功能: 点击列表中的文件名,弹出系统选择器,可用其他应用或浏览器打开(html/txt/图片/视频/压缩包等)。
+左侧勾选框用于选择清理项。安装包以 */* 打开,不会直接触发安装。
+
 ## 版本历史
-- **v1.2**（2026-12-11）：合并为单按钮全盘扫描；`cache` 只在 Android 目录内视为缓存，避免误删别处同名目录
+- **v1.3**（2026-12-12）：列表改为「勾选框 + 文本」双区行，点击文件名可用其他应用查看（FileProvider）；引入 AndroidX core
+- **v1.2**（2026-12-11）：合并为单按钮全盘扫描；`cache` 只在 Android 目录内视为缓存
 - **v1.1**（2026-12-11）：双模式扫描、分类筛选与按类别统计，勾选状态独立保存
 - **v1.0**（2026-12-11）：首个版本，无效文件 + 重复图片/视频
