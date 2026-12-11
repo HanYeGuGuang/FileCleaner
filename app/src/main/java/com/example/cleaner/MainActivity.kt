@@ -3,6 +3,8 @@ package com.example.cleaner
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -11,9 +13,12 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
 import android.text.format.Formatter
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.MimeTypeMap
 import android.widget.*
+import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
@@ -80,18 +85,17 @@ class MainActivity : Activity() {
         filter = Spinner(this)
         cleanBtn = Button(this).apply { text = "清理选中项"; isEnabled = false }
         status = TextView(this).apply { text = "点击“扫描”开始"; setPadding(0, 16, 0, 16) }
-        list = ListView(this).apply { choiceMode = ListView.CHOICE_MODE_MULTIPLE }
-        listOf(scanBtn, filter, cleanBtn, status).forEach { root.addView(it) }
+        list = ListView(this)
+        val hint = TextView(this).apply {
+            text = "点击文件名:用其他应用/浏览器查看;勾选框:选择要清理的项"
+            textSize = 12f
+        }
+        listOf(scanBtn, filter, cleanBtn, hint, status).forEach { root.addView(it) }
         root.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(root)
 
         scanBtn.setOnClickListener { if (ensurePermission()) scan() }
         cleanBtn.setOnClickListener { confirmClean() }
-        list.setOnItemClickListener { _, _, pos, _ ->
-            val path = shown[pos].file.absolutePath
-            if (list.isItemChecked(pos)) checked.add(path) else checked.remove(path)
-            updateStatus()
-        }
         filter.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
                 applyFilter(pos)
@@ -258,10 +262,71 @@ class MainActivity : Activity() {
             "[${it.cat.label}] ${it.file.absolutePath.removePrefix(root)}\n" +
             "${it.reason}  ${Formatter.formatFileSize(this, it.size)}"
         }
-        list.adapter = ArrayAdapter(this,
-            android.R.layout.simple_list_item_multiple_choice, labels)
-        shown.forEachIndexed { i, it -> list.setItemChecked(i, it.file.absolutePath in checked) }
+        list.adapter = RowAdapter(labels)
         updateStatus()
+    }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    // 每行:左侧勾选框(选择清理) + 右侧文字(点击查看)
+    private inner class RowAdapter(val labels: List<String>) : BaseAdapter() {
+        override fun getCount() = labels.size
+        override fun getItem(p: Int) = labels[p]
+        override fun getItemId(p: Int) = p.toLong()
+        override fun getView(pos: Int, convertView: View?, parent: ViewGroup): View {
+            val row = (convertView as? LinearLayout) ?: LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(4), dp(8), dp(4), dp(8))
+                addView(CheckBox(this@MainActivity).apply { isFocusable = false })
+                addView(TextView(this@MainActivity).apply {
+                    setPadding(dp(8), dp(4), dp(4), dp(4))
+                    setTextColor(0xFF1565C0.toInt())
+                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            }
+            val cb = row.getChildAt(0) as CheckBox
+            val tv = row.getChildAt(1) as TextView
+            val item = shown[pos]
+            val path = item.file.absolutePath
+            cb.setOnCheckedChangeListener(null)
+            cb.isChecked = path in checked
+            cb.setOnCheckedChangeListener { _, on ->
+                if (on) checked.add(path) else checked.remove(path)
+                updateStatus()
+            }
+            tv.text = labels[pos]
+            tv.setOnClickListener { openFile(item) }
+            return row
+        }
+    }
+
+    // ---------- 查看:弹出系统选择器,可选其他应用或浏览器打开 ----------
+    private fun openFile(item: Item) {
+        val f = item.file
+        if (f.isDirectory) {
+            Toast.makeText(this, "空文件夹没有可查看的内容", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!f.exists()) {
+            Toast.makeText(this, "文件已不存在", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val mime = MimeTypeMap.getSingleton()
+            .getMimeTypeFromExtension(f.extension.lowercase()) ?: "*/*"
+        try {
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", f)
+            val view = Intent(Intent.ACTION_VIEW).apply {
+                // 安装包用 */*,避免直接触发系统安装器,可选文件管理器等应用查看
+                setDataAndType(uri, if (item.cat == Cat.APK) "*/*" else mime)
+                clipData = ClipData.newRawUri(f.name, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(view, "选择应用查看 ${f.name}"))
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(this, "没有可以打开此类文件的应用", Toast.LENGTH_LONG).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "无法打开: ${e.message}", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun updateStatus() {
